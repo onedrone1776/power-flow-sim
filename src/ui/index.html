@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Five-bus power flow simulator</title>
+<meta name="claude:search" content="An interactive AC power flow simulator for a five-bus transmission network, solved live with Newton-Raphson. Trip lines, change load, generator setpoints and a battery's real and reactive output, and watch bus voltages, line loadings and violations update on a one-line diagram. Includes an automatic N-1 contingency scan and a P-V nose curve for voltage stability, like a load-flow study tool from a power systems course.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;700&family=Red+Hat+Text:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: engineering study tool, precise and calm, like a grid operator's console printed on a lab poster.
+   IDEA: a one-line diagram from a transmission planning study, live.
+   PICTURE: the five-bus one-line, buses coloured by voltage, lines by loading, flow running along them.
+   COLOUR and TYPE: oxford blue band, white panels, magenta only for violations; Red Hat Display + Text.
+   LAYOUT: blue band with finding and key figures; diagram beside controls; then results, N-1 scan, P-V curve. */
+:root{color-scheme:light dark;--bg:light-dark(#eef1f7,#070f26);--panel:light-dark(#fff,#0f1c3d);--ink:light-dark(#0b1f4b,#e8edf8);--mute:light-dark(#56627e,#9aa8c7);--line:light-dark(#d5dbe8,#24345e);--band:#0b1f4b;--hot:#e0115f;--ok:light-dark(#178a5f,#3cc98f);--warn:light-dark(#b97800,#f0b43c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark;--band:#0a1838}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;font-weight:700;line-height:1.08;text-wrap:balance;margin:0}
+h2{font-size:22px;margin-bottom:12px}.wrap{max-width:1240px;margin:0 auto}.mute{color:var(--mute)}.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}.scroll{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+header{background:var(--band);color:#fff}header .mute{color:#b8c4e3}
+#find{font-size:clamp(26px,3.6vw,42px);margin:6px 0 18px;max-width:900px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;background:#ffffff26;border:1px solid #ffffff26;border-radius:10px;overflow:hidden}
+.kpi{background:var(--band);padding:12px 14px}.kpi b{display:block;font:700 26px/1.1 "Red Hat Display",sans-serif}.kpi span{font-size:13px;color:#b8c4e3}
+.kpi.bad b{color:#ff4d8d}
+</style>
+<header class="band"><div class="wrap">
+<div class="mute" style="font-size:14px">Five-bus AC power flow · Newton-Raphson · 100 MVA base</div>
+<h1 id="find">Solving…</h1>
+<div class="kpis" id="kpis"></div>
+</div></header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:20px;align-items:start}
+@media(min-width:901px){.main>.card:first-child{position:sticky;top:16px}}
+@media(max-width:900px){.main{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+.fig{position:relative;min-height:440px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+@media(max-width:600px){.fig{min-height:380px}}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:8px}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+.flow{animation:run linear infinite}@keyframes run{to{stroke-dashoffset:-28}}
+.ln{cursor:pointer}.ln:focus{outline:none}.ln:focus-visible .hit{stroke:var(--ink);stroke-opacity:.25}
+.ctl label{display:flex;justify-content:space-between;gap:8px;font-weight:600;font-size:15px;margin-top:14px}
+.ctl label output{font-weight:500;color:var(--mute)}
+input[type=range]{width:100%;height:32px;accent-color:#2a5bd7}
+select,button{font:inherit;font-size:16px;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 12px}
+button{cursor:pointer;font-weight:600}button:hover{border-color:var(--mute)}:focus-visible{outline:3px solid #2a5bd7;outline-offset:2px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.chips button{font-size:14px;min-height:40px}
+.chips button[aria-pressed=true]{background:var(--hot);border-color:var(--hot);color:#fff}
+.sub{font:700 13px/1.2 "Red Hat Display",sans-serif;color:var(--mute);margin:20px 0 2px;padding-top:14px;border-top:1px solid var(--line)}
+.note{font-size:13px;color:var(--mute);margin:6px 0 0}
+</style>
+<section class="band"><div class="wrap main">
+<div class="card">
+<div class="fig" id="fig"><svg id="dia" role="img" aria-label="One-line diagram of the five-bus network"></svg></div>
+<div class="legend"><span><i style="background:var(--ok)"></i>Voltage in band</span><span><i style="background:var(--warn)"></i>Within 2% of a limit</span><span><i style="background:var(--hot)"></i>Violation</span><span>Line colour and width = loading · click a line to trip it</span></div>
+</div>
+<div class="card ctl">
+<div class="chips" id="presets"></div>
+<label for="scale">System load <output id="o_scale"></output></label><input type="range" id="scale" min="50" max="300" step="1">
+<label for="pg2">South generator output <output id="o_pg2"></output></label><input type="range" id="pg2" min="0" max="150" step="1">
+<label for="v1">North voltage setpoint <output id="o_v1"></output></label><input type="range" id="v1" min="0.95" max="1.10" step="0.005">
+<label for="v2">South voltage setpoint <output id="o_v2"></output></label><input type="range" id="v2" min="0.95" max="1.10" step="0.005">
+<div class="sub">Battery (BESS), 60 MVA inverter</div>
+<label for="bb">Connected at</label><select id="bb" style="width:100%"></select>
+<label for="bp">Real power, + discharge <output id="o_bp"></output></label><input type="range" id="bp" min="-60" max="60" step="1">
+<label for="bq">Reactive power, + inject <output id="o_bq"></output></label><input type="range" id="bq" min="-60" max="60" step="1">
+<p class="note" id="bnote"></p>
+<div class="sub">Lines in service</div>
+<div class="chips" id="lines"></div>
+<p class="note">Highlighted = tripped. With any line out, the emergency voltage band of 0.90–1.10 pu applies; otherwise 0.95–1.05 pu.</p>
+</div>
+</div></section>
+
+<style>
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:20px}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right}
+th{font-weight:600;color:var(--mute);font-size:13px}th:first-child,td:first-child{text-align:left}
+td.bad{color:var(--hot);font-weight:700}td.wn{color:var(--warn);font-weight:600}
+tr.pick{cursor:pointer}tr.pick:hover td{background:light-dark(#f1f4fb,#152650)}tr.cur td{background:light-dark(#fde8f0,#3a1530)}
+</style>
+<section class="band" style="padding-top:0"><div class="wrap grid2">
+<div class="card"><h2>Buses</h2><div class="scroll"><table><thead><tr><th>Bus</th><th>Type</th><th>V pu</th><th>Angle °</th><th>Gen MW</th><th>Gen MVAr</th><th>Load MW</th><th>Load MVAr</th></tr></thead><tbody id="tb"></tbody></table></div></div>
+<div class="card"><h2>Lines</h2><div class="scroll"><table><thead><tr><th>Line</th><th>P MW</th><th>Q MVAr</th><th>MVA</th><th>Rating</th><th>Loading</th><th>Loss MW</th></tr></thead><tbody id="tl"></tbody></table></div></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap grid2">
+<div class="card"><h2>N-1 contingency scan</h2><p class="note" style="margin:-6px 0 10px">Each line taken out in turn at the current settings. Click a row to apply that outage.</p>
+<div class="scroll"><table><thead><tr><th>Outage</th><th>Result</th><th>Lowest V</th><th>Highest loading</th><th>Violations</th></tr></thead><tbody id="tn"></tbody></table></div><p class="note" id="n1sum"></p></div>
+<div class="card"><h2>P-V nose curve</h2>
+<label for="pvb" style="font-weight:600;font-size:15px">Voltage at </label><select id="pvb"></select>
+<div class="fig" id="pvfig" style="min-height:300px;margin-top:10px"><svg id="pv" role="img" aria-label="P-V curve"></svg></div>
+<p class="note" id="pvnote"></p></div>
+</div></section>
+
+<style>details{margin-top:4px}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}</style>
+<section class="band" style="padding-top:0"><div class="wrap card">
+<h2>Method and data</h2>
+<p style="max-width:70ch;margin:0">Full AC Newton-Raphson in polar form, solved in your browser on every change. North is the slack bus. South is a PV bus with reactive limits of −40 to +50 MVAr; when it hits a limit it switches to PQ, and its voltage is no longer held. The battery is a constant P/Q injection limited to its 60 MVA rating. A case with no solution is reported as voltage collapse. The P-V curve scales every load at constant power factor until the solver fails, which approximates the nose.</p>
+<details><summary>Network data</summary><div class="scroll"><table><thead><tr><th>Line</th><th>R pu</th><th>X pu</th><th>B pu</th><th>Rating MVA</th></tr></thead><tbody id="td"></tbody></table></div></details>
+<p class="note">Sample network: impedances follow the classic five-bus textbook system (Stagg and El-Abiad). Loads, generator limits and line ratings are illustrative.</p>
+</div></section>
+
+<script type="module" src="./app.js"></script>
+</body></html>
